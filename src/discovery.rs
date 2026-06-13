@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use serde::Deserialize;
 use tokio::net::UdpSocket;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tracing::{debug, info, warn};
 
 use crate::config::Config;
+use crate::metrics::MetricSnapshot;
 use crate::sender;
-use crate::system_profile::DeviceLabels;
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredDevice {
@@ -32,7 +32,7 @@ struct UdpAdvertisement {
 
 pub type SharedDevices = Arc<Mutex<HashMap<String, DiscoveredDevice>>>;
 
-pub async fn run(config: Config, labels: DeviceLabels) -> Result<()> {
+pub async fn run(config: Config, metrics: watch::Receiver<Option<MetricSnapshot>>) -> Result<()> {
     let devices: SharedDevices = Arc::new(Mutex::new(HashMap::new()));
     let cleanup_devices = Arc::clone(&devices);
     let cleanup_timeout = config.device_timeout();
@@ -84,11 +84,11 @@ pub async fn run(config: Config, labels: DeviceLabels) -> Result<()> {
         if let Some(mac) = should_spawn {
             let task_devices = Arc::clone(&devices);
             let task_config = config.clone();
-            let task_labels = labels.clone();
+            let task_metrics = metrics.clone();
 
             tokio::spawn(async move {
                 if let Err(err) =
-                    sender::run_device_task(task_config, task_devices, task_labels, mac.clone())
+                    sender::run_device_task(task_config, task_devices, task_metrics, mac.clone())
                         .await
                 {
                     warn!(device_mac = %mac, error = %err, "device sender task exited with error");

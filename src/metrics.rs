@@ -1,4 +1,8 @@
+use std::thread;
+use std::time::Instant;
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
+use tokio::sync::watch;
+use tokio::task;
 use tracing::{debug, warn};
 
 use crate::config::Config;
@@ -19,6 +23,33 @@ pub struct MetricCollector {
     labels: DeviceLabels,
     system: System,
     gpu_sampler: Option<macmon::Sampler>,
+}
+
+pub fn spawn_collection_task(
+    config: Config,
+    labels: DeviceLabels,
+) -> watch::Receiver<Option<MetricSnapshot>> {
+    let (tx, rx) = watch::channel(None);
+
+    task::spawn_blocking(move || {
+        let mut collector = MetricCollector::new(labels);
+        let interval = config.interval();
+
+        loop {
+            let started_at = Instant::now();
+            let snapshot = collector.collect(&config);
+
+            if tx.send(Some(snapshot)).is_err() {
+                break;
+            }
+
+            if let Some(remaining) = interval.checked_sub(started_at.elapsed()) {
+                thread::sleep(remaining);
+            }
+        }
+    });
+
+    rx
 }
 
 impl MetricCollector {

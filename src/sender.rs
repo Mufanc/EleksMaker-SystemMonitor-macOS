@@ -1,20 +1,19 @@
 use anyhow::Result;
 use futures_util::SinkExt;
 use serde_json::json;
-use tokio::task;
+use tokio::sync::watch;
 use tokio::time::sleep;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{debug, info, warn};
 
 use crate::config::Config;
 use crate::discovery::{self, SharedDevices};
-use crate::metrics::MetricCollector;
-use crate::system_profile::DeviceLabels;
+use crate::metrics::MetricSnapshot;
 
 pub async fn run_device_task(
     config: Config,
     devices: SharedDevices,
-    labels: DeviceLabels,
+    mut metrics: watch::Receiver<Option<MetricSnapshot>>,
     mac: String,
 ) -> Result<()> {
     loop {
@@ -35,15 +34,13 @@ pub async fn run_device_task(
                         return Ok(());
                     }
 
-                    let current = task::spawn_blocking({
-                        let config = config.clone();
-                        let labels = labels.clone();
-                        move || {
-                            let mut collector = MetricCollector::new(labels);
-                            collector.collect(&config)
+                    let Some(current) = metrics.borrow().clone() else {
+                        if metrics.changed().await.is_err() {
+                            warn!(device_mac = %mac, "metrics stream closed");
+                            return Ok(());
                         }
-                    })
-                    .await?;
+                        continue;
+                    };
 
                     let payload = json!({
                         "EM_API": 101,
@@ -61,7 +58,11 @@ pub async fn run_device_task(
                     }
 
                     debug!(device_mac = %mac, "telemetry sent");
-                    sleep(config.interval()).await;
+
+                    if metrics.changed().await.is_err() {
+                        warn!(device_mac = %mac, "metrics stream closed");
+                        return Ok(());
+                    }
                 }
             }
             Err(err) => {

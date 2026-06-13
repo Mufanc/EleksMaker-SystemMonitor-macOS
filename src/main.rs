@@ -13,6 +13,7 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
+use crate::metrics::spawn_collection_task;
 use crate::system_profile::detect_labels;
 
 #[tokio::main]
@@ -21,10 +22,11 @@ async fn main() -> Result<()> {
 
     let config = Config::parse();
     let labels = detect_labels();
+    let metrics = spawn_collection_task(config.clone(), labels.clone());
 
     info!(cpu_name = %labels.cpu_name, gpu_name = %labels.gpu_name, "detected hardware labels");
 
-    let discovery_task = tokio::spawn(discovery::run(config.clone(), labels));
+    let discovery_task = tokio::spawn(discovery::run(config.clone(), metrics));
 
     tokio::select! {
         result = discovery_task => {
